@@ -1,0 +1,39 @@
+# CI for brake-ecu-fw: builds and tests all three OEM variants.
+# Used as the build validation (PR) pipeline on main.
+trigger:
+  branches:
+    include:
+      - main
+      - release/*
+
+pool:
+  vmImage: ubuntu-latest
+
+strategy:
+  matrix:
+    OEM_A:
+      OEM: A
+    OEM_B:
+      OEM: B
+    OEM_C:
+      OEM: C
+
+steps:
+  - checkout: self
+
+  - script: gcc --version && make --version
+    displayName: Show tool versions
+
+  - script: make all OEM=$(OEM)
+    displayName: Build firmware simulator (OEM $(OEM))
+
+  - script: make run OEM=$(OEM)
+    displayName: Run simulation (OEM $(OEM))
+
+  - script: make test OEM=$(OEM)
+    displayName: Run unit tests (OEM $(OEM))
+
+  - script: |
+      sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
+      cppcheck --enable=warning,performance --error-exitcode=1 --inline-suppr -Iinc -DOEM_$(OEM) src
+    displayName: Static analysis (cppcheck)

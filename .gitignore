@@ -1,0 +1,27 @@
+# Build outputs
+build/
+out/
+Debug/
+Release/
+*.o
+*.obj
+*.d
+*.elf
+*.map
+*.lst
+*.a
+*.exe
+*.bin
+*.s19
+
+# IDE / editor files
+.vscode/*
+!.vscode/settings.json
+.idea/
+.settings/
+.metadata/
+*.swp
+
+# OS files
+Thumbs.db
+.DS_Store
