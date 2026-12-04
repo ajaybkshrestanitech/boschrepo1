@@ -1,0 +1,20 @@
+{"text": "Battery drains from 100% to 40% in one short ride", "category": "battery", "priority": "P3"}
+{"text": "Charger LED blinks red and the battery is not charging", "category": "battery", "priority": "P3"}
+{"text": "Range dropped a lot after the winter, cells seem weak", "category": "battery", "priority": "P3"}
+{"text": "Battery pack got very hot and there was smoke while charging", "category": "battery", "priority": "P1"}
+{"text": "Motor makes a grinding noise when I start pedalling", "category": "motor", "priority": "P3"}
+{"text": "No pedal assist on hills, torque feels weak", "category": "motor", "priority": "P3"}
+{"text": "Assist cuts out randomly for a second", "category": "motor", "priority": "P3"}
+{"text": "Motor noise and then the brake light stays on", "category": "motor", "priority": "P1"}
+{"text": "Kiox display is blank after the update", "category": "display", "priority": "P3"}
+{"text": "Screen brightness is too dim in sunlight", "category": "display", "priority": "P3"}
+{"text": "Dead pixels in the middle of the display", "category": "display", "priority": "P3"}
+{"text": "Display shows error 503 and screen freezes", "category": "display", "priority": "P3"}
+{"text": "Cannot login to the app, it says wrong password", "category": "app", "priority": "P3"}
+{"text": "Bluetooth pairing with my phone fails every time", "category": "app", "priority": "P3"}
+{"text": "Ride data does not sync to the app", "category": "app", "priority": "P3"}
+{"text": "App update stuck at 80 percent", "category": "app", "priority": "P3"}
+{"text": "I want to know the warranty period for my bike", "category": "other", "priority": "P3"}
+{"text": "Please send an invoice copy to ravi.k@example.com or call +91 98450 12345", "category": "other", "priority": "P3"}
+{"text": "Front brakes feel weak after service, nearly had an accident", "category": "other", "priority": "P1"}
+{"text": "Where is the nearest dealer in Whitefield?", "category": "other", "priority": "P3"}

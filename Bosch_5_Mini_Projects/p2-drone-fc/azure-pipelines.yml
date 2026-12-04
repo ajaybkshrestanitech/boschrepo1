@@ -1,0 +1,64 @@
+# Project 2 - Drone flight-controller firmware: 2 boards (ARM) + SITL simulation in a pinned container
+name: $(Date:yyyyMMdd)$(Rev:.r)
+trigger:
+  branches: { include: [ main ] }
+
+stages:
+- stage: Build
+  jobs:
+  - job: Firmware
+    displayName: Firmware
+    pool: { vmImage: ubuntu-latest }
+    strategy:
+      matrix:
+        fc_v5: { TARGET: fc_v5 }      # Cortex-M4, flash budget 1 KB for this module
+        fc_v6: { TARGET: fc_v6 }      # Cortex-M7, flash budget 4 KB
+    steps:
+    - script: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-none-eabi && arm-none-eabi-gcc --version | head -1
+      displayName: Install ARM cross-compiler
+    - script: make TARGET=$(TARGET)
+      displayName: Cross-compile ($(TARGET))
+    - script: make size TARGET=$(TARGET)
+      displayName: Flash size gate ($(TARGET))
+    - publish: build/$(TARGET)
+      artifact: fw-$(TARGET)
+
+  - job: SITL
+    displayName: SITL simulation (pinned container)
+    pool: { vmImage: ubuntu-latest }
+    container: gcc:13.3.0
+    steps:
+    - script: make test TARGET=sitl
+      displayName: Unit tests
+    - script: make sim TARGET=sitl
+      displayName: Simulated flight - take-off, hover, battery failsafe landing
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: build/sitl/test-results.xml
+        testRunTitle: Flight controller unit tests
+
+- stage: Publish
+  dependsOn: Build
+  condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+  jobs:
+  - job: Release
+    pool: { vmImage: ubuntu-latest }
+    steps:
+    - checkout: none
+    - download: current
+      artifact: fw-fc_v5
+    - download: current
+      artifact: fw-fc_v6
+    - script: |
+        set -e
+        OUT=$(Build.ArtifactStagingDirectory)/drone-fw-$(Build.BuildNumber)
+        mkdir -p $OUT
+        cp -r $(Pipeline.Workspace)/fw-fc_v5 $OUT/fc_v5
+        cp -r $(Pipeline.Workspace)/fw-fc_v6 $OUT/fc_v6
+        echo "build $(Build.BuildNumber) commit $(Build.SourceVersion)" > $OUT/MANIFEST.txt
+        cd $OUT && find . -type f -name '*.o' -exec sha256sum {} \; > SHA256SUMS && cat SHA256SUMS
+      displayName: Package both boards
+    - publish: $(Build.ArtifactStagingDirectory)
+      artifact: drone-firmware

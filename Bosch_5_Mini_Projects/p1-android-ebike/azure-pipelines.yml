@@ -1,0 +1,58 @@
+# Project 1 - Bosch eBike companion app (Android): 3 market flavours x Debug/Release
+name: $(Date:yyyyMMdd)$(Rev:.r)
+trigger:
+  branches: { include: [ main ] }
+
+variables:
+- group: android-signing          # KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD (secrets)
+- name: GRADLE_USER_HOME
+  value: $(Pipeline.Workspace)/.gradle
+
+stages:
+- stage: Build
+  jobs:
+  - job: Flavour
+    displayName: Build
+    pool: { vmImage: ubuntu-latest }        # JDK 17 + Android SDK preinstalled
+    strategy:
+      matrix:
+        india_debug:    { FLAVOR: India,  BUILD_TYPE: Debug }
+        india_release:  { FLAVOR: India,  BUILD_TYPE: Release }
+        europe_debug:   { FLAVOR: Europe, BUILD_TYPE: Debug }
+        europe_release: { FLAVOR: Europe, BUILD_TYPE: Release }
+        oem_debug:      { FLAVOR: Oem,    BUILD_TYPE: Debug }
+        oem_release:    { FLAVOR: Oem,    BUILD_TYPE: Release }
+    steps:
+    - task: DownloadSecureFile@1
+      name: keystore
+      condition: eq(variables['BUILD_TYPE'], 'Release')
+      inputs: { secureFile: bosch-ebike-release.jks }
+    - task: Cache@2
+      displayName: Gradle cache
+      inputs:
+        key: 'gradle | "$(Agent.OS)" | **/build.gradle.kts | gradle/wrapper/gradle-wrapper.properties'
+        path: $(GRADLE_USER_HOME)/caches
+    - script: |
+        set -e
+        export JAVA_HOME=$JAVA_HOME_17_X64
+        if [ "$(BUILD_TYPE)" = "Release" ]; then export KEYSTORE_PATH=$(keystore.secureFilePath); fi
+        chmod +x gradlew
+        ./gradlew --no-daemon assemble$(FLAVOR)$(BUILD_TYPE) test$(FLAVOR)$(BUILD_TYPE)UnitTest lint$(FLAVOR)$(BUILD_TYPE)
+      displayName: Gradle build + unit tests + lint ($(FLAVOR) $(BUILD_TYPE))
+      env:
+        KEYSTORE_PASSWORD: $(KEYSTORE_PASSWORD)
+        KEY_ALIAS: $(KEY_ALIAS)
+        KEY_PASSWORD: $(KEY_PASSWORD)
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: '**/test-results/**/TEST-*.xml'
+        testRunTitle: Unit tests $(FLAVOR) $(BUILD_TYPE)
+    - task: CopyFiles@2
+      inputs:
+        sourceFolder: app/build/outputs/apk
+        contents: '**/*.apk'
+        targetFolder: $(Build.ArtifactStagingDirectory)
+    - publish: $(Build.ArtifactStagingDirectory)
+      artifact: apk-$(FLAVOR)-$(BUILD_TYPE)

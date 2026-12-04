@@ -1,0 +1,128 @@
+# Project 5 - AI agent integration: eBike service-ticket triage agent
+#   CI (Python matrix) -> Evaluation quality gate (model-profile matrix) -> Container image -> Deploy dev (approval)
+name: $(Date:yyyyMMdd)$(Rev:.r)
+trigger:
+  branches: { include: [ main ] }
+
+parameters:
+- name: useAzureOpenAI          # true = evaluate against real Azure OpenAI deployments (needs variable group)
+  type: boolean
+  default: false
+- name: deployToAzure           # true = push to ACR and update the Azure Container App (needs connections)
+  type: boolean
+  default: false
+
+variables:
+- name: EVAL_THRESHOLD
+  value: '0.85'
+- ${{ if eq(parameters.useAzureOpenAI, true) }}:
+  - group: ai-agent-secrets      # AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY (linked to Key Vault)
+
+stages:
+# ---------------------------------------------------------------- 1. CI
+- stage: CI
+  jobs:
+  - job: UnitTests
+    pool: { vmImage: ubuntu-latest }
+    strategy:
+      matrix:
+        py311: { PY_VERSION: '3.11' }
+        py312: { PY_VERSION: '3.12' }
+    steps:
+    - task: UsePythonVersion@0
+      inputs: { versionSpec: $(PY_VERSION) }
+    - script: python -m pip install --upgrade pip pytest
+      displayName: Install pytest
+    - script: python -m pytest -v tests --junitxml=unit-$(PY_VERSION).xml
+      displayName: Unit tests (LLM mocked) - Python $(PY_VERSION)
+    - script: |
+        if grep -rEn "(api[_-]?key|secret)\s*=\s*['\"][A-Za-z0-9]{16,}" agent evals; then
+          echo "##vso[task.logissue type=error]Possible hard-coded secret"; exit 1; fi
+        echo "No hard-coded secrets found"
+      displayName: Secret scan (simple)
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: unit-$(PY_VERSION).xml
+        testRunTitle: Unit tests Python $(PY_VERSION)
+
+# ---------------------------------------------------------------- 2. EVALUATION QUALITY GATE
+- stage: Evaluate
+  dependsOn: CI
+  jobs:
+  - job: Eval
+    pool: { vmImage: ubuntu-latest }
+    strategy:
+      matrix:
+        fast:     { MODEL_PROFILE: fast,     DEPLOYMENT: gpt-4o-mini, TEMPERATURE: '0.0' }
+        accurate: { MODEL_PROFILE: accurate, DEPLOYMENT: gpt-4o,      TEMPERATURE: '0.0' }
+    steps:
+    - task: UsePythonVersion@0
+      inputs: { versionSpec: '3.12' }
+    - script: >
+        python -m evals.run_eval
+        --provider ${{ iif(parameters.useAzureOpenAI, 'azure', 'mock') }}
+        --deployment $(DEPLOYMENT) --temperature $(TEMPERATURE)
+        --threshold $(EVAL_THRESHOLD) --out eval-$(MODEL_PROFILE).xml
+      displayName: Evaluate triage accuracy ($(MODEL_PROFILE))
+      env:
+        AZURE_OPENAI_ENDPOINT: $(AZURE_OPENAI_ENDPOINT)
+        AZURE_OPENAI_API_KEY: $(AZURE_OPENAI_API_KEY)     # secrets must be mapped explicitly
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: eval-$(MODEL_PROFILE).xml
+        testRunTitle: Eval $(MODEL_PROFILE)
+
+# ---------------------------------------------------------------- 3. CONTAINER IMAGE
+- stage: Package
+  dependsOn: Evaluate
+  jobs:
+  - job: Image
+    pool: { vmImage: ubuntu-latest }
+    steps:
+    - script: docker build -t ticket-agent:$(Build.BuildNumber) .
+      displayName: Build image
+    - script: |
+        set -e
+        docker run -d --rm --name agent -p 8000:8000 ticket-agent:$(Build.BuildNumber)
+        for i in $(seq 1 20); do curl -sf localhost:8000/health && break; sleep 0.5; done; echo
+        R=$(curl -sf -X POST -d '{"text":"Battery got hot and smoke came out"}' localhost:8000/triage); echo "$R"
+        echo "$R" | grep -q '"category": "battery", "priority": "P1"' || { echo "FAIL: smoke test"; exit 1; }
+        docker stop agent
+        echo "CONTAINER SMOKE TEST PASSED"
+      displayName: Smoke test the container
+    - script: docker save ticket-agent:$(Build.BuildNumber) | gzip > $(Build.ArtifactStagingDirectory)/ticket-agent.tar.gz
+    - publish: $(Build.ArtifactStagingDirectory)
+      artifact: agent-image
+
+# ---------------------------------------------------------------- 4. DEPLOY DEV (optional, approval on environment)
+- ${{ if eq(parameters.deployToAzure, true) }}:
+  - stage: DeployDev
+    dependsOn: Package
+    jobs:
+    - deployment: Dev
+      environment: ai-agent-dev                 # add an approval check on this environment
+      pool: { vmImage: ubuntu-latest }
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+            - checkout: self
+            - task: Docker@2
+              inputs:
+                containerRegistry: acr-bosch
+                repository: ticket-agent
+                command: buildAndPush
+                Dockerfile: Dockerfile
+                tags: $(Build.BuildNumber)
+            - task: AzureCLI@2
+              inputs:
+                azureSubscription: bosch-azure-sc
+                scriptType: bash
+                scriptLocation: inlineScript
+                inlineScript: |
+                  az containerapp update -n ticket-agent-dev -g rg-bosch-ai \
+                    --image boschtoolchain.azurecr.io/ticket-agent:$(Build.BuildNumber)

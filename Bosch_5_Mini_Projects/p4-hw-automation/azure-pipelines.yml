@@ -1,0 +1,58 @@
+# Project 4 - Hardware automation: ECU end-of-line test bench
+#   Every push/PR : simulator tests on Microsoft-hosted Linux + Windows (bench PCs are often Windows)
+#   Nightly / on request : real hardware-in-the-loop tests on self-hosted lab agents, behind an approval
+name: $(Date:yyyyMMdd)$(Rev:.r)
+trigger:
+  branches: { include: [ main ] }
+
+schedules:
+- cron: "30 17 * * 1-5"              # 23:00 IST, Mon-Fri
+  displayName: Nightly HIL run
+  branches: { include: [ main ] }
+  always: true
+
+parameters:
+- name: runHil
+  displayName: Run HIL tests on lab rigs now?
+  type: boolean
+  default: false
+- name: rigs
+  type: object
+  default: [ hil_rig_01, hil_rig_02 ]
+
+stages:
+- stage: Simulator
+  jobs:
+  - job: SimTests
+    strategy:
+      matrix:
+        linux:   { IMAGE: ubuntu-latest,  PY: python3 }
+        windows: { IMAGE: windows-latest, PY: python }
+    pool: { vmImage: $(IMAGE) }
+    steps:
+    - script: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pytest
+      condition: eq(variables['Agent.OS'], 'Linux')
+      displayName: Install pytest (Linux)
+    - script: python -m pip install pytest
+      condition: eq(variables['Agent.OS'], 'Windows_NT')
+      displayName: Install pytest (Windows)
+    - script: $(PY) -m pytest -v --junitxml=sim-results.xml
+      displayName: Simulator tests ($(Agent.OS))
+    - script: $(PY) -m bench.sequence
+      displayName: EOL sequence on simulator (report)
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: sim-results.xml
+        testRunTitle: Simulator $(Agent.OS)
+
+# HIL stage is only added for nightly runs or when "Run HIL tests" is ticked
+- ${{ if or(eq(parameters.runHil, true), eq(variables['Build.Reason'], 'Schedule')) }}:
+  - stage: HIL
+    dependsOn: Simulator
+    jobs:
+    - ${{ each rig in parameters.rigs }}:
+      - template: templates/hil-rig.yml
+        parameters:
+          rig: ${{ rig }}

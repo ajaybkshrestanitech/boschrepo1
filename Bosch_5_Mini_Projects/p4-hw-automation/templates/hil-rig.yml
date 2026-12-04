@@ -1,0 +1,29 @@
+# One deployment job per physical rig (lab agents in Bangalore). Approval is on the environment.
+parameters:
+- name: rig
+  type: string
+
+jobs:
+- deployment: HIL_${{ parameters.rig }}
+  displayName: HIL tests on ${{ parameters.rig }}
+  environment: bosch-blr-hil-lab               # add "Approvals and checks" here
+  pool:
+    name: Bosch-BLR-Lab                        # self-hosted agent pool
+    demands:
+    - rig -equals ${{ parameters.rig }}         # user capability set on each lab agent
+  strategy:
+    runOnce:
+      deploy:
+        steps:
+        - checkout: self
+        - script: python3 -m pytest -v -m hil --junitxml=hil-${{ parameters.rig }}.xml
+          displayName: End-of-line sequence on real bench
+          env:
+            BENCH: hil
+            BENCH_HOST: $(BENCH_HOST)          # agent capability / pipeline variable per rig
+        - task: PublishTestResults@2
+          condition: succeededOrFailed()
+          inputs:
+            testResultsFormat: JUnit
+            testResultsFiles: hil-${{ parameters.rig }}.xml
+            testRunTitle: HIL ${{ parameters.rig }}

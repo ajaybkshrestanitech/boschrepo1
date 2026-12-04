@@ -1,0 +1,107 @@
+# Project 3 - Smart building IoT: sensor-node firmware (2 boards) + edge gateway image (2 CPU architectures)
+name: $(Date:yyyyMMdd)$(Rev:.r)
+trigger:
+  branches: { include: [ main ] }
+
+parameters:
+- name: publishToAzure          # needs ACR service connection + Azure Artifacts feed (see guide)
+  type: boolean
+  default: false
+
+stages:
+- stage: Build
+  jobs:
+  # ---------------- firmware matrix
+  - job: Firmware
+    pool: { vmImage: ubuntu-latest }
+    strategy:
+      matrix:
+        host:  { BOARD: host }     # unit tests on the agent
+        stm32: { BOARD: stm32 }    # Cortex-M0+ sensor node
+    steps:
+    - script: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-none-eabi
+      condition: eq(variables['BOARD'], 'stm32')
+      displayName: Install ARM cross-compiler
+    - script: make -C firmware BOARD=$(BOARD)
+      displayName: Build firmware ($(BOARD))
+    - script: make -C firmware test BOARD=host
+      condition: eq(variables['BOARD'], 'host')
+      displayName: Firmware unit tests
+    - task: PublishTestResults@2
+      condition: and(succeededOrFailed(), eq(variables['BOARD'], 'host'))
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: firmware/build/host/test-results.xml
+        testRunTitle: Sensor node unit tests
+    - publish: firmware/build/$(BOARD)
+      artifact: firmware-$(BOARD)
+
+  # ---------------- gateway unit tests
+  - job: GatewayTests
+    pool: { vmImage: ubuntu-latest }
+    steps:
+    - script: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pytest
+      displayName: Install pytest
+    - script: cd gateway && python3 -m pytest -v --junitxml=gateway-tests.xml
+      displayName: Gateway unit tests
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: JUnit
+        testResultsFiles: gateway/gateway-tests.xml
+        testRunTitle: Gateway unit tests
+
+  # ---------------- gateway image matrix (multi-arch)
+  - job: GatewayImage
+    dependsOn: GatewayTests
+    pool: { vmImage: ubuntu-latest }
+    strategy:
+      matrix:
+        amd64: { ARCH: amd64 }
+        arm64: { ARCH: arm64 }
+    steps:
+    - script: docker run --privileged --rm tonistiigi/binfmt --install arm64
+      condition: eq(variables['ARCH'], 'arm64')
+      displayName: Enable arm64 emulation (QEMU)
+    - script: |
+        docker buildx create --use
+        docker buildx build --platform linux/$(ARCH) -t iot-gateway:$(Build.BuildNumber)-$(ARCH) --load gateway
+        docker image inspect iot-gateway:$(Build.BuildNumber)-$(ARCH) --format 'arch={{.Architecture}} size={{.Size}}'
+      displayName: Build gateway image ($(ARCH))
+    - script: gateway/integration_test.sh iot-gateway:$(Build.BuildNumber)-$(ARCH)
+      condition: eq(variables['ARCH'], 'amd64')
+      displayName: Integration test (container + simulated sensor nodes)
+    - script: docker save iot-gateway:$(Build.BuildNumber)-$(ARCH) | gzip > $(Build.ArtifactStagingDirectory)/iot-gateway-$(ARCH).tar.gz
+      displayName: Save image
+    - publish: $(Build.ArtifactStagingDirectory)
+      artifact: gateway-image-$(ARCH)
+
+# ---------------- optional publish to Azure (ACR + Azure Artifacts)
+- ${{ if eq(parameters.publishToAzure, true) }}:
+  - stage: Publish
+    dependsOn: Build
+    jobs:
+    - job: Push
+      pool: { vmImage: ubuntu-latest }
+      steps:
+      - task: Docker@2
+        displayName: Push amd64 gateway image to ACR
+        inputs:
+          containerRegistry: acr-bosch           # Docker registry service connection
+          repository: iot-gateway
+          command: buildAndPush
+          Dockerfile: gateway/Dockerfile
+          buildContext: gateway
+          tags: |
+            $(Build.BuildNumber)
+            latest
+      - download: current
+        artifact: firmware-stm32
+      - task: UniversalPackages@0
+        displayName: Publish stm32 firmware to Azure Artifacts
+        inputs:
+          command: publish
+          publishDirectory: $(Pipeline.Workspace)/firmware-stm32
+          vstsFeedPublish: BoschAjayproject1/bosch-iot
+          vstsFeedPackagePublish: sensor-node-stm32
+          versionOption: patch
